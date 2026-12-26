@@ -1218,7 +1218,8 @@ def prompt_made(idea, upload, mode, adult, length, who):
     def work(note):
         text, movement = (idea or "").strip(), ""
         if path:
-            seen, movement = writer.describe_picture(path, note, video=kind in VIDEOS)
+            seen, movement = writer.describe_picture(path, note, video=kind in VIDEOS, adult=bool(adult),
+                                                     cast=who == NOBODY)
             check_prompt(seen, True)  # refuses a description that mentions anyone under 18
             text = f"{seen}\n\nExtra wishes: {text}" if text else seen
         if text:

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 CHARACTERS = ROOT / "characters.json"
 SETTINGS = ROOT / "settings.json"
 VIDEO_LOG = ROOT / "videos.json"
-VERSION = "1.2"
+VERSION = "1.3"
 # The newest version's details: version, what's new, and the update file with its fingerprint.
 UPDATES = "https://github.com/SindicateStudios/SinForge/releases/latest/download/update.json"
 STARS = ROOT / "stars.json"

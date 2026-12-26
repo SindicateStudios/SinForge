@@ -16,23 +16,47 @@ VISION = ROOT / "models" / "vision" / "Qwen3-VL-2B-Instruct"
 VISION_SOURCE = "Qwen/Qwen3-VL-2B-Instruct"
 _KEEP = ("Before you answer, go through the idea word by word. Every detail in it must be in the prompt: hair colour and "
          "length, eye colour, body, outfit, action, place, time and weather.")
+# For uploads, where the person has to be a new one.
+_KEEP_PICTURE = ("Before you answer, check that the prompt starts with the art style given, and no other style, and that the place, time, "
+                 "weather, light and camera angle are all in it. Follow every extra wish.")
+_KEEP_FEATURES = " Any special features the idea lists must be in the prompt too."
+_KEEP_NEW = " If the idea gives a made-up person, use that person exactly as described, with the pose."
 LENGTHS = ["Full (best)", "150 characters", "77 characters"]
 _AGE_CHECK = ("Look at every person or character shown, drawn ones included. Could any of them be under 18, or do any "
               "look like a child or teenager? Answer with one word: YES, NO, or NOBODY if no one is shown.")
 _LOOK = ("Describe this picture for an artist who will paint a new, original picture in the same spirit. Cover: the "
          "kind of scene and setting, how many people or things and roughly what they are doing, outfits and colours, "
-         "the art style or photo style, the light, the mood, the camera angle, framing and lens. Describe people only "
+         "the light, the mood, the camera angle, framing and lens. Describe people only "
          "in general terms (for example 'a woman in her thirties with long dark hair'). Never guess who anyone is, "
          "never give names, and don't copy any text, logos or watermarks. 120 words at most, plain sentences.")
-_VIDEO = (" These are frames from one short video, in order. After the description, add one last line that starts "
-          "with MOTION: and says in under 25 words how the people, camera and things move.")
+# In 18+ mode only these are asked, so nothing about the person's looks ever reaches the prompt writer.
+_PLACE_ONLY = ("Describe only the place and the way this picture is made, as if the people in it had left: the setting, the objects in "
+               "it, the weather and time of day, the light, the colours, the mood, the camera angle and framing. Do not "
+               "mention any person, animal, body, hair or clothing. 80 words at most, plain sentences.")
+_WHO = ("Who is shown? Answer with only one of these: WOMAN, MAN, TWO WOMEN, TWO MEN, WOMAN AND MAN, or NOBODY.")
+_POSE_ONLY = ("In under 10 words, what is the main person's pose or action? Only the pose, for example 'sitting on a "
+              "railing, holding a cup'. No looks, hair or clothes.")
+_LOOKS = re.compile(r"\b(?:wom[ae]n|m[ae]n|girls?|boys?|person|people|characters?|figures?|she|he|her|his|hair\w*|eyes?|"
+                    r"faces?|facial|skin|ears?|tails?|body|breasts?|chest|legs?|wear\w*|dress\w*|cloth\w*|outfits?|"
+                    r"kimono|yukata|bikini|\w+-haired|blonde?|brunette|redhead)\b", re.I)
+# The picture reader is small. Short questions with one answer work much better than one long list.
+_ART = {"PHOTO": "Realistic photo", "ANIME": "Anime illustration", "CARTOON": "Cartoon illustration",
+        "3D": "3D render", "OIL": "Oil painting", "WATERCOLOUR": "Watercolour painting", "WATERCOLOR": "Watercolour painting",
+        "DIGITAL": "Digital painting", "PIXEL": "Pixel art", "DRAWING": "Pencil drawing"}
+_ASK_ART = ("What kind of picture is this? Answer with only one of these: PHOTO, ANIME, CARTOON, 3D RENDER, OIL PAINTING, "
+            "WATERCOLOUR, DIGITAL PAINTING, PIXEL ART, DRAWING.")
+_ASK_FEATURES = ("Does anyone here have animal ears, a tail, horns or wings? If so, list them in under 10 words with the "
+                 "animal, for example 'cat ears and a cat tail'. If not, answer NONE.")
+_ASK_MOTION = ("These are frames from one short video, in order. In under 25 words, say how the people, the camera and other "
+               "things move from the first frame to the last. Only the movement, no looks.")
 _ORIGINAL_ADULT = ("The idea below describes an existing picture. Use ONLY its scene, setting, art or photo style, light, "
                    "colours, mood, camera angle and the general pose. Invent a completely new fictional adult (25 or "
-                   "older) with their own face, hair and body: don't reuse any of the looks from the description. "
+                   "older), or use the made-up one it gives. "
                    "Never name anyone, and leave out any text, logos or brands.")
 _ORIGINAL = ("The idea below describes an existing picture. Write a prompt for a NEW, ORIGINAL picture inspired by it: keep "
              "the kind of scene, style, composition, light, colours and mood, but change the details (a different "
              "person, different face and hair, a slightly different pose and place) so it is clearly not a copy. "
+             "Keep fantasy features such as animal ears, a tail, horns or wings. "
              "Never name anyone, and leave out any text, logos or brands.")
 
 _RULES = """Rules you always follow:
@@ -144,6 +168,63 @@ def video_frames(path: str, count: int = 6):
     return frames
 
 
+def without_looks(text: str, mark: str = r"(?<=[.!?])\s+") -> str:
+    """Drops every sentence that says anything about a person."""
+    return " ".join(part for part in re.split(mark, text) if part.strip() and not _LOOKS.search(part)).strip()
+
+
+def art_style(answer: str) -> str:
+    return next((name for word, name in _ART.items() if word in answer.upper()), "Digital painting")
+
+
+def finish(prompt: str, idea: str, style: str, features: bool) -> str:
+    """Makes sure a prompt from an upload has the upload's art style and special features, whatever the writer did."""
+    prompt = re.sub(r"^\W*art style\s*:\s*", "", prompt, flags=re.I)
+    art = re.search(r"^Art style: (.+)\.$", idea, flags=re.M)
+    if art and style == "z-image" and art[1].split()[0].lower() not in prompt[:60].lower():
+        prompt = f"{art[1]}. {prompt}"
+    kept = re.search(r"^Special features to keep: (.+)\.$", idea, flags=re.M)
+    if kept and features:
+        parts = [part.strip() for part in re.split(r",|\band\b", kept[1]) if part.strip()]
+        missing = [part for part in parts if part.split()[-1].lower().rstrip("s") not in prompt.lower()]
+        if missing:
+            extra = " and ".join(missing)
+            prompt = f"{prompt.rstrip(' ,')}, {extra}" if style == "anime" else \
+                f"{prompt.rstrip(' .')}. The main character has {extra}."
+    return prompt
+
+
+def new_people(who: str) -> str:
+    """Made-up adults for an 18+ prompt based on an upload. Nothing comes from the upload except man, woman and how many."""
+    import people
+
+    who = who.upper()
+    if "NOBODY" in who or "NONE" in who:
+        return ""
+    women = len(re.findall(r"\bWOM[AE]N\b", who)) * (2 if "TWO WOMEN" in who else 1)
+    men = len(re.findall(r"\bM[AE]N\b", who)) * (2 if "TWO MEN" in who else 1)
+    cast = [people.WOMAN] * women + [people.MAN] * men or [people.WOMAN]
+    return " And ".join(people.describe(gender, *people.surprise(gender)) for gender in cast[:2])
+
+
+def picture_processor(folder: Path):
+    """Prepares pictures for the picture reader. The usual loader also sets up a video part that needs one more
+    library (torchvision). Videos are read as still frames here, so that part is left out."""
+    from transformers import AutoTokenizer
+    from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+    from transformers.models.qwen3_vl.processing_qwen3_vl import Qwen3VLProcessor
+
+    class PictureProcessor(Qwen3VLProcessor):
+        def check_argument_for_proper_class(self, name, value):
+            return type(value) if name == "video_processor" else super().check_argument_for_proper_class(name, value)
+
+    template = json.loads((folder / "chat_template.json").read_text(encoding="utf-8"))["chat_template"]
+    return PictureProcessor(
+        image_processor=Qwen2VLImageProcessorPil.from_pretrained(folder, local_files_only=True),
+        tokenizer=AutoTokenizer.from_pretrained(folder, local_files_only=True),
+        video_processor=None, chat_template=template)
+
+
 class Writer:
     """Wraps the word reader SinForge already has so it can also write."""
 
@@ -173,10 +254,12 @@ class Writer:
             self._model, self._from = model, encoder
         return self._model, tokenizer
 
-    def describe_picture(self, path: str, on_note=None, video: bool = False) -> tuple[str, str]:
+    def describe_picture(self, path: str, on_note=None, video: bool = False, adult: bool = False,
+                         cast: bool = True) -> tuple[str, str]:
         """What an uploaded picture or video shows, in general terms, using a small vision model (about 4 GB,
-        downloaded the first time). Returns (description, movement). The image models are let go first."""
-        from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+        downloaded the first time). Returns (description, movement). The image models are let go first.
+        With `adult`, only the place, style and pose are read, and the people are made up (`cast`)."""
+        from transformers import Qwen3VLForConditionalGeneration
 
         complete = VISION / "download-complete.txt"  # written last, so an interrupted download carries on
         if not complete.is_file():
@@ -193,7 +276,7 @@ class Writer:
         model = Qwen3VLForConditionalGeneration.from_pretrained(
             VISION, dtype=torch.bfloat16 if cuda else torch.float32, device_map={"": 0} if cuda else None,
             local_files_only=True)
-        processor = AutoProcessor.from_pretrained(VISION, local_files_only=True)
+        processor = picture_processor(VISION)
         try:
             from PIL import Image
 
@@ -218,7 +301,15 @@ class Writer:
             # Its own question, asked first. Anything but a clear no is treated as a yes.
             if not re.match(r"\W*(NO|NOBODY)\b", ask(_AGE_CHECK, 8), flags=re.I):
                 raise MinorSeen("That upload looks like it may show someone under 18, so SinForge won't use it.")
-            reply = ask(_LOOK + (_VIDEO if video else ""), 260)
+            art = art_style(ask(_ASK_ART, 8))
+            if adult:
+                pose = without_looks(ask(_POSE_ONLY, 30), r"(?<=[.!?,;])\s+").rstrip(" .,;")
+                someone = new_people(ask(_WHO, 8)) if cast else ""
+                parts = [f"Art style: {art}.", without_looks(ask(_PLACE_ONLY, 180)), someone and f"In it: {someone}", pose and f"Pose: {pose}."]
+                return "\n".join(part for part in parts if part), ""
+            reply = ask(_LOOK, 260)
+            features = ask(_ASK_FEATURES, 24).strip(" .'\"")
+            movement = ask(_ASK_MOTION, 60) if video else ""
         finally:
             model = None
             import gc
@@ -226,11 +317,9 @@ class Writer:
             gc.collect()
             if cuda:
                 torch.cuda.empty_cache()
-        movement = ""
-        found = re.search(r"^\s*MOTION:\s*(.+)$", reply, flags=re.M | re.I)
-        if found:
-            movement = found.group(1).strip()
-            reply = reply[: found.start()].strip()
+        if features and not re.match(r"\W*(NONE|NO)\b", features, flags=re.I):
+            reply += f"\nSpecial features to keep: {features}."
+        reply = f"Art style: {art}.\n{reply}"
         return reply, movement
 
     def write(self, idea: str, model: str, kind: str, adult: bool, length: str = LENGTHS[0],
@@ -243,7 +332,8 @@ class Writer:
         if from_picture:
             system += "\n\n" + (_ORIGINAL_ADULT if adult else _ORIGINAL)
         language_model, tokenizer = self._language_model()
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": f"Idea: {idea}\n\n{_KEEP}"}]
+        remind = _KEEP if not from_picture else _KEEP_PICTURE + (_KEEP_NEW if adult else _KEEP_FEATURES)
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": f"Idea: {idea}\n\n{remind}"}]
         try:
             text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
                                                  enable_thinking=False)
@@ -258,6 +348,8 @@ class Writer:
         prompt, avoid = parse(reply, style)
         if not prompt:
             raise ValueError("The prompt maker didn't come up with anything. Try again or reword the idea.")
+        if from_picture:
+            prompt = finish(prompt, idea, style, features=not adult and not scene_only)
         if length != LENGTHS[0]:
             limit = int(length.split()[0])
             prompt, avoid = _clip(prompt, limit), _clip(avoid, limit)
